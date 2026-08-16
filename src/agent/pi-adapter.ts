@@ -1,10 +1,10 @@
 /**
- * PiAdapter — 实现 AgentAdapter 接口，使用 pi SDK
+ * PiAdapter 鈥��� 瀹炵幇 AgentAdapter 鎺ュ彛锛屼娇鐢��� pi SDK
  *
- * 设计目标：
- * - 插入 feishu-claude-code-bridge 的完整基础设施
- * - 流式输出（pi 边生成边推送事件）
- * - 支持中断（/stop 命令）
+ * 璁捐���＄洰鏍囷細
+ * - 鎻掑叆 feishu-claude-code-bridge 鐨勫畬鏁村熀纭���璁炬柦
+ * - 娴佸紡杈撳嚭锛坧i 杈圭敓鎴愯竟鎺ㄩ���佷簨浠讹級
+ * - 鏀���鎸佷腑鏂���锛���/stop 鍛戒护锛���
  */
 
 import {
@@ -22,7 +22,7 @@ import type {
 } from '../agent/types.js';
 
 /**
- * 异步队列 — push 和 shift 可以跨 async 上下文工作
+ * 寮傛���ラ槦鍒��� 鈥��� push 鍜��� shift 鍙���浠ヨ法 async 涓婁笅鏂囧伐浣���
  */
 class AsyncQueue<T> {
   private items: T[] = [];
@@ -123,19 +123,19 @@ export class PiAdapter implements AgentAdapter {
     let capturedSessionId: string | undefined;
 
     try {
-      // 1. 初始化 pi session（使用持久化 session 文件保持对话记忆）
+      // 1. 鍒濆���嬪寲 pi session锛堜娇鐢ㄦ寔涔呭寲 session 鏂囦欢淇濇寔瀵硅瘽璁板繂锛���
       const auth = AuthStorage.create();
       const reg = ModelRegistry.create(auth);
 
-      // 使用持久化 session 文件保持对话记忆
+      // 浣跨敤鎸佷箙鍖��� session 鏂囦欢淇濇寔瀵硅瘽璁板繂
       let sm: SessionManager;
       if (opts.sessionId) {
-        // opts.sessionId 存的是 session 文件路径
+        // opts.sessionId 瀛樼殑鏄��� session 鏂囦欢璺���寰���
         try {
           sm = SessionManager.open(opts.sessionId);
-          console.error(`  会话恢复: ${opts.sessionId.slice(-20)}`);
+          console.error(`  浼氳瘽鎭㈠������: ${opts.sessionId.slice(-20)}`);
         } catch {
-          // 文件不存在或无法打开，创建新的
+          // 鏂囦欢涓嶅瓨鍦ㄦ垨鏃犳硶鎵撳紑锛屽垱寤烘柊鐨���
           sm = SessionManager.create(opts.cwd ?? process.cwd());
         }
       } else {
@@ -153,14 +153,14 @@ export class PiAdapter implements AgentAdapter {
       const session = result.session;
       ctx.setSession(session);
 
-      // 获取 session 文件路径（用于后续恢复对话记忆）
+      // 鑾峰彇 session 鏂囦欢璺���寰勶紙鐢ㄤ簬鍚庣画鎭㈠���嶅���硅瘽璁板繂锛���
       const sessionFile = sm.getSessionFile();
       capturedSessionId = sessionFile ?? session.sessionId;
 
-      // 发出 system 事件（bridge 用它记录 sessionFile 路径）
+      // 鍙戝嚭 system 浜嬩欢锛坆ridge 鐢ㄥ畠璁板綍 sessionFile 璺���寰勶級
       yield { type: 'system', sessionId: capturedSessionId };
 
-      // 2. 创建事件队列，订阅 pi 事件
+      // 2. 鍒涘缓浜嬩欢闃熷垪锛岃���㈤槄 pi 浜嬩欢
       const queue = new AsyncQueue<AgentEvent>();
 
       const unsub = session.subscribe((evt) => {
@@ -169,18 +169,18 @@ export class PiAdapter implements AgentAdapter {
         switch (evt.type) {
           case 'message_update': {
             const ae = evt.assistantMessageEvent;
-            // 文本增量
+            // 鏂囨湰澧為噺
             if (ae.type === 'text_delta' && ae.delta) {
               queue.push({ type: 'text', delta: ae.delta });
             }
-            // 思考过程增量
+            // 鎬濊���冭繃绋嬪���為噺
             if (ae.type === 'thinking_delta' && ae.delta) {
               queue.push({ type: 'thinking', delta: ae.delta });
             }
             break;
           }
           case 'tool_execution_start': {
-            // 工具调用开始
+            // 宸ュ叿璋冪敤寮���濮���
             queue.push({
               type: 'tool_use',
               id: evt.toolCallId,
@@ -190,7 +190,7 @@ export class PiAdapter implements AgentAdapter {
             break;
           }
           case 'tool_execution_end': {
-            // 工具调用结束
+            // 宸ュ叿璋冪敤缁撴潫
             const output = evt.isError
               ? `Error: ${JSON.stringify(evt.result)}`
               : typeof evt.result === 'string'
@@ -207,7 +207,7 @@ export class PiAdapter implements AgentAdapter {
         }
       });
 
-      // 3. 构建 prompt 选项（含图片）
+      // 3. 鏋勫缓 prompt 閫夐」锛堝惈鍥剧墖锛���
       let promptText = opts.prompt;
       let promptImages: Array<{ type: string; source: { type: string; mediaType: string; data: string } }> | undefined;
       
@@ -230,15 +230,21 @@ export class PiAdapter implements AgentAdapter {
         }
       });
 
-      // 4. 从队列 yield 事件（流式输出）
+      // 鍏抽敭淇���澶嶏細prompt 缁撴潫鍚庡繀椤��� close queue锛���
+      // 鍚﹀垯 for-await 浼氭案杩滅瓑寰咃紝鍚庣画鐨��� prompt 涔熶細琚���涓茶���岄樆濉炪������
+      promptPromise.finally(() => {
+        queue.close();
+      });
+
+      // 4. 浠庨槦鍒��� yield 浜嬩欢锛堟祦寮忚緭鍑猴級
       for await (const event of queue) {
         yield event;
       }
 
-      // 5. 等待 prompt 完成
+      // 5. 绛夊緟 prompt 瀹屾垚
       await promptPromise;
 
-      // 6. 完成 — 发出 sessionFile 路径供上层保存
+      // 6. 瀹屾垚 鈥��� 鍙戝嚭 sessionFile 璺���寰勪緵涓婂眰淇濆瓨
       if (!ctx.isAborted()) {
         yield { type: 'done', sessionId: capturedSessionId };
       }
