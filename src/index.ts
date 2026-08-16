@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
- * feishu-pi-bridge — 飞书 ↔ pi coding agent 桥接器
+ * feishu-pi-bridge 鈥��� 椋炰功 鈫��� pi coding agent 妗ユ帴鍣���
  *
- * 支持：
- * - 私聊直接回复
- * - 群聊 @bot 回复
- * - 单卡片持续更新
- * - 会话延续
+ * 鏀���鎸侊細
+ * - 绉佽亰鐩存帴鍥炲������
+ * - 缇よ亰 @bot 鍥炲������
+ * - 鍗曞崱鐗囨寔缁���鏇存柊
+ * - 浼氳瘽寤剁画
  */
 import { loadConfig, type BridgeConfig } from './config.js';
 import { PiAdapter } from './agent/pi-adapter.js';
@@ -14,6 +14,7 @@ import { SessionStore } from './session/store.js';
 import { initialState, reduce, finalizeIfRunning } from './card/run-state.js';
 import { renderCard } from './card/run-renderer.js';
 import type { AgentRun } from './agent/types.js';
+import * as Lark from '@larksuiteoapi/node-sdk';
 
 let cfg: BridgeConfig;
 let token = '';
@@ -23,10 +24,12 @@ let currentRun: AgentRun | null = null;
 const adapter = new PiAdapter();
 const sessions = new SessionStore();
 
-/** 每个 chat 最新消息 ID */
+/** 姣忎釜 chat 鏈���鏂版秷鎭��� ID */
 const chatLastMsg = new Map<string, string>();
+/** 鏈���杩戝���勭悊杩囩殑 message_id锛堥槻姝��� WS + polling 閲嶅���嶅���勭悊锛��� */
+const processedMsgIds = new Set<string>();
 
-// ─── 飞书 API ────────────────────────────────────
+// 鈹���鈹���鈹��� 椋炰功 API 鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���
 
 async function getToken(): Promise<string> {
   if (token && Date.now() < tokenExp - 300000) return token;
@@ -48,7 +51,7 @@ async function addReaction(messageId: string, emoji = 'MUSCLE'): Promise<void> {
   }).catch(() => {});
 }
 
-/** 发送卡片到指定 chat */
+/** 鍙戦���佸崱鐗囧埌鎸囧畾 chat */
 async function sendCard(chatId: string, cardJson: string): Promise<string> {
   const t = await getToken();
   const r = await fetch('https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id', {
@@ -56,11 +59,11 @@ async function sendCard(chatId: string, cardJson: string): Promise<string> {
     body: JSON.stringify({ receive_id: chatId, msg_type: 'interactive', content: cardJson }),
   });
   const d = await r.json() as { code: number; data?: { message_id?: string } };
-  if (d.code !== 0) { console.error(`  ⚠️ 卡片失败: code=${d.code}`); return ''; }
+  if (d.code !== 0) { console.error(`  鈿狅笍 鍗＄墖澶辫触: code=${d.code}`); return ''; }
   return d.data?.message_id ?? '';
 }
 
-/** 上传图片到飞书，返回 img_key */
+/** 涓婁紶鍥剧墖鍒伴���炰功锛岃繑鍥��� img_key */
 async function uploadImage(filePath: string): Promise<string | null> {
   try {
     const t = await getToken();
@@ -75,11 +78,11 @@ async function uploadImage(filePath: string): Promise<string | null> {
     });
     const d = await r.json() as { code: number; data?: { image_key?: string } };
     if (d.code === 0 && d.data?.image_key) {
-      console.error(`  🖼️ 图片已上传: ${d.data.image_key.slice(0, 20)}…`);
+      console.error(`  馃柤锔��� 鍥剧墖宸蹭笂浼���: ${d.data.image_key.slice(0, 20)}鈥���`);
       return d.data.image_key;
     }
-    console.error(`  ⚠️ 图片上传失败: code=${d.code}`);
-  } catch (e) { console.error(`  ⚠️ 图片上传错误:`, (e as Error).message); }
+    console.error(`  鈿狅笍 鍥剧墖涓婁紶澶辫触: code=${d.code}`);
+  } catch (e) { console.error(`  鈿狅笍 鍥剧墖涓婁紶閿欒������:`, (e as Error).message); }
   return null;
 }
 
@@ -92,20 +95,20 @@ async function updateCard(messageId: string, cardJson: string): Promise<void> {
   }).catch(() => {});
 }
 
-/** 解析消息文本 */
+/** 瑙ｆ瀽娑堟伅鏂囨湰 */
 function parseText(body: { content?: string }): string {
   let text = body?.content ?? '';
   try { text = JSON.parse(text).text || text; } catch {}
   return text;
 }
 
-/** 从图片消息中提取 image_key */
+/** 浠庡浘鐗囨秷鎭���涓���鎻愬彇 image_key */
 function parseImageKey(body: { content?: string }): string | null {
   try { return JSON.parse(body?.content ?? '').image_key ?? null; }
   catch { return null; }
 }
 
-/** 下载飞书图片到本地 */
+/** 涓嬭浇椋炰功鍥剧墖鍒版湰鍦��� */
 async function downloadImage(messageId: string, imageKey: string): Promise<string | null> {
   try {
     const t = await getToken();
@@ -119,16 +122,16 @@ async function downloadImage(messageId: string, imageKey: string): Promise<strin
     const path = join('/tmp', `feishu-img-${Date.now()}.png`);
     const { writeFileSync } = await import('node:fs');
     writeFileSync(path, buf);
-    console.error(`  🖼️ 图片已下载: ${path} (${buf.length} bytes)`);
+    console.error(`  馃柤锔��� 鍥剧墖宸蹭笅杞���: ${path} (${buf.length} bytes)`);
     return path;
-  } catch (e) { console.error(`  ⚠️ 下载图片失败:`, (e as Error).message); return null; }
+  } catch (e) { console.error(`  鈿狅笍 涓嬭浇鍥剧墖澶辫触:`, (e as Error).message); return null; }
 }
 
-/** 检查消息是否在白名单内 */
+/** 妫���鏌ユ秷鎭���鏄���鍚﹀湪鐧藉悕鍗曞唴 */
 function isAllowed(chatId: string, senderOpenId?: string): boolean {
   const wl = cfg.whitelist;
   if (!wl || (wl.chatIds.length === 0 && wl.userIds.length === 0)) {
-    return true; // 白名单未配置，全部放行
+    return true; // 鐧藉悕鍗曟湭閰嶇疆锛屽叏閮ㄦ斁琛���
   }
   let allowed = true;
   if (wl.chatIds.length > 0) {
@@ -140,36 +143,36 @@ function isAllowed(chatId: string, senderOpenId?: string): boolean {
   return allowed;
 }
 
-/** 检查群聊消息是否 @了 bot */
+/** 妫���鏌ョ兢鑱婃秷鎭���鏄���鍚��� @浜��� bot */
 function isMentionedInGroup(text: string): boolean {
-  // 飞书 @ 格式: @_user_xxx 或 @_all
+  // 椋炰功 @ 鏍煎紡: @_user_xxx 鎴��� @_all
   if (text.includes('@_all') || text.includes('@all')) return false;
   return text.includes('@');
 }
 
-// ─── 消息处理 ────────────────────────────────────
+// 鈹���鈹���鈹��� 娑堟伅澶勭悊 鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���
 
 async function handleMessageWithSender(text: string, messageId: string, chatId: string, senderId: string, imagePath?: string | null): Promise<void> {
-  console.error(`\n📩 [${chatId.slice(-8)}] ${text.slice(0, 60)}${imagePath ? ' 🖼️' : ''}`);
+  console.error(`\n馃摡 [${chatId.slice(-8)}] ${text.slice(0, 60)}${imagePath ? ' 馃柤锔���' : ''}`);
 
   await addReaction(messageId, 'MUSCLE');
-  console.error('  💪 表情');
+  console.error('  馃挭 琛ㄦ儏');
 
-  // 初始卡片
+  // 鍒濆���嬪崱鐗���
   let cardId = await sendCard(chatId, JSON.stringify({
     schema: '2.0', config: { wide_screen_mode: true },
     body: { elements: [
-      { tag: 'markdown', content: '💪 **正在思考中...**' },
-      { tag: 'markdown', content: '请稍等...', text_size: 'notation' },
+      { tag: 'markdown', content: '馃挭 **姝ｅ湪鎬濊���冧腑...**' },
+      { tag: 'markdown', content: '璇风◢绛���...', text_size: 'notation' },
     ]},
   }));
-  console.error('  📇 卡片');
+  console.error('  馃搰 鍗＄墖');
 
   const sessionEntry = sessions.get(chatId);
   const sessionFile = sessionEntry?.sessionFile;
   const prompt = `<bridge_context>\nchat_id: ${chatId}\nchat_type: group\nsender_id: ${senderId}\n</bridge_context>\n\n${text}`;
 
-  // 记录运行前已有的图片文件，用于检测新生成的图片
+  // 璁板綍杩愯���屽墠宸叉湁鐨勫浘鐗囨枃浠讹紝鐢ㄤ簬妫���娴嬫柊鐢熸垚鐨勫浘鐗���
   const beforeImages = new Set<string>();
   try {
     const { readdirSync } = await import('node:fs');
@@ -201,7 +204,7 @@ async function handleMessageWithSender(text: string, messageId: string, chatId: 
   try {
     for await (const evt of currentRun.events) {
       if (evt.type === 'system' && evt.sessionId) {
-        // 保存 session 文件路径（从 adapter 返回的 sessionId 其实是文件路径）
+        // 淇濆瓨 session 鏂囦欢璺���寰勶紙浠��� adapter 杩斿洖鐨��� sessionId 鍏跺疄鏄���鏂囦欢璺���寰勶級
         sessions.set(chatId, evt.sessionId, cfg.cwd);
         await sessions.save(); continue;
       }
@@ -210,16 +213,16 @@ async function handleMessageWithSender(text: string, messageId: string, chatId: 
       const rawCard = renderCard(state) as Record<string, unknown>;
       const el = (rawCard.body as { elements: unknown[] }).elements;
       el.push({ tag: 'hr' });
-      el.push({ tag: 'markdown', content: '🤖 feishu-pi-bridge', text_size: 'notation' });
+      el.push({ tag: 'markdown', content: '馃������ feishu-pi-bridge', text_size: 'notation' });
       scheduleUpdate(JSON.stringify(rawCard));
     }
-    // 最终状态：先清除 pending 定时器，再发送完成卡片
+    // 鏈���缁堢姸鎬侊細鍏堟竻闄��� pending 瀹氭椂鍣���锛屽啀鍙戦���佸畬鎴愬崱鐗���
     state = finalizeIfRunning(state);
     if (updateTimer) { clearTimeout(updateTimer); updateTimer = null; }
     const finalCard = renderCard(state) as Record<string, unknown>;
     const elements = finalCard.body as { elements: unknown[] };
 
-    // 检测新生成的图片并上传到飞书
+    // 妫���娴嬫柊鐢熸垚鐨勫浘鐗囧苟涓婁紶鍒伴���炰功
     const newImages: string[] = [];
     try {
       const { readdirSync, statSync } = await import('node:fs');
@@ -227,22 +230,22 @@ async function handleMessageWithSender(text: string, messageId: string, chatId: 
       for (const f of readdirSync(cfg.cwd)) {
         if (!['.png', '.jpg', '.jpeg', '.gif', '.svg'].includes(extname(f).toLowerCase())) continue;
         if (beforeImages.has(f)) continue;
-        // 只处理 3 秒内的新文件
+        // 鍙���澶勭悊 3 绉掑唴鐨勬柊鏂囦欢
         const age = Date.now() - statSync(join(cfg.cwd, f)).mtimeMs;
         if (age < 60000) newImages.push(join(cfg.cwd, f));
       }
     } catch {}
 
-    // 上传图片并单独发送图片消息
+    // 涓婁紶鍥剧墖骞跺崟鐙���鍙戦���佸浘鐗囨秷鎭���
     const imageKeys: string[] = [];
-    for (const imgPath of newImages.slice(0, 3)) { // 最多 3 张
+    for (const imgPath of newImages.slice(0, 3)) { // 鏈���澶��� 3 寮���
       const key = await uploadImage(imgPath);
       if (key) imageKeys.push(key);
     }
 
-    // 卡片之后单独发图片消息（卡片不支持内嵌图片）
+    // 鍗＄墖涔嬪悗鍗曠嫭鍙戝浘鐗囨秷鎭���锛堝崱鐗囦笉鏀���鎸佸唴宓屽浘鐗囷級
     if (imageKeys.length > 0) {
-      console.error(`  🖼️ 发送 ${imageKeys.length} 张图...`);
+      console.error(`  馃柤锔��� 鍙戦������ ${imageKeys.length} 寮犲浘...`);
       const t = await getToken();
       for (const imgKey of imageKeys) {
         await fetch('https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id', {
@@ -256,21 +259,21 @@ async function handleMessageWithSender(text: string, messageId: string, chatId: 
     }
     elements.elements.push(
       { tag: 'hr' },
-      { tag: 'markdown', content: '🤖 feishu-pi-bridge', text_size: 'notation' }
+      { tag: 'markdown', content: '馃������ feishu-pi-bridge', text_size: 'notation' }
     );
-    // 发新消息代替更新旧卡片（PATCH 无法更新消息列表摘要）
+    // 鍙戞柊娑堟伅浠ｆ浛鏇存柊鏃у崱鐗囷紙PATCH 鏃犳硶鏇存柊娑堟伅鍒楄〃鎽樿���侊級
     await sendCard(chatId, JSON.stringify(finalCard));
-    console.error(`  ✅ 完成${newImages.length > 0 ? ` (${imageKeys.length} 张图)` : ''}`);
+    console.error(`  鉁��� 瀹屾垚${newImages.length > 0 ? ` (${imageKeys.length} 寮犲浘)` : ''}`);
   } catch (err) {
-    console.error(`  ❌ 错误:`, (err as Error).message);
+    console.error(`  鉂��� 閿欒������:`, (err as Error).message);
     if (cardId) {
       await updateCard(cardId, JSON.stringify({
         schema: '2.0', config: { wide_screen_mode: true },
         body: { elements: [
-          { tag: 'markdown', content: '❌ **处理出错**' },
+          { tag: 'markdown', content: '鉂��� **澶勭悊鍑洪敊**' },
           { tag: 'markdown', content: (err as Error).message, text_size: 'notation' },
           { tag: 'hr' },
-          { tag: 'markdown', content: '🤖 feishu-pi-bridge', text_size: 'notation' },
+          { tag: 'markdown', content: '馃������ feishu-pi-bridge', text_size: 'notation' },
         ]},
       }));
     }
@@ -279,7 +282,7 @@ async function handleMessageWithSender(text: string, messageId: string, chatId: 
 
 async function handleSlash(text: string, chatId: string): Promise<boolean> {
   const cmd = text.trim().toLowerCase();
-  const footer = '🤖 feishu-pi-bridge';
+  const footer = '馃������ feishu-pi-bridge';
   const card = (title: string, body: string) => JSON.stringify({
     schema: '2.0', config: { wide_screen_mode: true },
     body: { elements: [
@@ -292,45 +295,121 @@ async function handleSlash(text: string, chatId: string): Promise<boolean> {
 
   if (cmd === '/new' || cmd === '/reset') {
     sessions.delete(chatId); await sessions.save();
-    await sendCard(chatId, card('🔄 会话已重置', ''));
+    await sendCard(chatId, card('馃攧 浼氳瘽宸查噸缃���', ''));
     return true;
   }
   if (cmd === '/status') {
     const e = sessions.get(chatId);
-    await sendCard(chatId, card('📊 状态', e
-      ? `上次对话: \`${e.sessionFile.slice(-20)}\`\n目录: \`${e.cwd}\``
-      : '暂无活跃会话'));
+    await sendCard(chatId, card('馃搳 鐘舵������', e
+      ? `涓婃���″���硅瘽: \`${e.sessionFile.slice(-20)}\`\n鐩���褰���: \`${e.cwd}\``
+      : '鏆傛棤娲昏穬浼氳瘽'));
     return true;
   }
   if (cmd === '/whitelist') {
     const wl = cfg.whitelist;
     if (!wl || (wl.chatIds.length === 0 && wl.userIds.length === 0)) {
-      await sendCard(chatId, card('📋 白名单状态', '🔓 **白名单未启用**\n当前所有聊天均可对话。'));
+      await sendCard(chatId, card('馃搵 鐧藉悕鍗曠姸鎬���', '馃敁 **鐧藉悕鍗曟湭鍚���鐢���**\n褰撳墠鎵���鏈夎亰澶╁潎鍙���瀵硅瘽銆���'));
     } else {
       const parts: string[] = [];
-      if (wl.chatIds.length > 0) parts.push(`**允许的群聊/私聊 (${wl.chatIds.length}):**\n${wl.chatIds.map(id => `\`${id}\``).join('\n')}`);
-      if (wl.userIds.length > 0) parts.push(`**允许的用户 (${wl.userIds.length}):**\n${wl.userIds.map(id => `\`${id}\``).join('\n')}`);
-      await sendCard(chatId, card('📋 白名单状态', parts.join('\n\n')));
+      if (wl.chatIds.length > 0) parts.push(`**鍏佽���哥殑缇よ亰/绉佽亰 (${wl.chatIds.length}):**\n${wl.chatIds.map(id => `\`${id}\``).join('\n')}`);
+      if (wl.userIds.length > 0) parts.push(`**鍏佽���哥殑鐢ㄦ埛 (${wl.userIds.length}):**\n${wl.userIds.map(id => `\`${id}\``).join('\n')}`);
+      await sendCard(chatId, card('馃搵 鐧藉悕鍗曠姸鎬���', parts.join('\n\n')));
     }
     return true;
   }
   if (cmd === '/help') {
-    await sendCard(chatId, card('命令指南',
-      '直接发消息回复\n`/new` 重置\n`/status` 状态\n`/whitelist` 查看白名单\n`/help` 帮助'));
+    await sendCard(chatId, card('鍛戒护鎸囧崡',
+      '鐩存帴鍙戞秷鎭���鍥炲���峔n`/new` 閲嶇疆\n`/status` 鐘舵���乗n`/whitelist` 鏌ョ湅鐧藉悕鍗昞n`/help` 甯���鍔���'));
     return true;
   }
   return false;
 }
 
-// ─── 轮询 ────────────────────────────────────────
+// 鈹���鈹���鈹��� WebSocket 浜嬩欢璁㈤槄锛堣В鍐抽���栨���＄���佽亰鍙戠幇锛��� 鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���
+//
+// 椋炰功鐨��� im/v1/chats API 涓嶄細鍒楀嚭杩樻病鏈変换浣曟秷鎭���鐨��� p2p 鑱婂ぉ锛���
+// 鎵���浠ョ函 REST 杞���璇���浼氶敊杩囩敤鎴风殑棣栨潯绉佽亰娑堟伅銆���
+//
+// 瑙ｅ喅锛氬惎鍔��� WSClient 璁㈤槄 im.message.receive_v1 浜嬩欢锛���
+// 瀹炴椂鎺ユ敹鎵���鏈夋満鍣ㄤ汉琚��� @ / 绉佽亰 / 缇よ亰涓���鐨勬柊娑堟伅銆���
+// REST 杞���璇���浣滀负鍏戝簳锛岀户缁���鎷夊彇宸茬煡鑱婂ぉ閲岀殑鍘嗗彶娑堟伅銆���
 
-/** 获取 bot 加入的所有聊天 */
+function setupWebSocket(): void {
+  const eventDispatcher = new Lark.EventDispatcher({
+    encryptKey: (cfg as any).encryptKey || '',
+    verificationToken: (cfg as any).verificationToken || '',
+  }).register({
+    'im.message.receive_v1': async (data: any) => {
+      try {
+        const msg = data?.message;
+        if (!msg) return;
+        const chatId: string = msg.chat_id;
+        const messageId: string = msg.message_id;
+        if (processedMsgIds.has(messageId)) return;
+        processedMsgIds.add(messageId);
+        const senderOpenId: string | undefined = data?.sender?.sender_id?.open_id;
+        const isGroup = msg.chat_type === 'group';
+        // 鐧藉悕鍗曟������鏌���
+        if (!isAllowed(chatId, senderOpenId ?? '')) {
+          console.error(`[WS] 馃毇 鐧藉悕鍗曟嫤鎴���: chat=${chatId.slice(-8)} sender=${senderOpenId?.slice(-8) ?? '?'}`);
+          return;
+        }
+        // 缇よ亰锛氬彧澶勭悊 @bot 鐨勬秷鎭���
+        if (isGroup && !msg.mentions?.some((m: any) => m.id?.open_id === cfg.appId)) {
+          return;
+        }
+        // 鎻愬彇鏂囨湰/鍥剧墖
+        let text = '';
+        let imagePath: string | null = null;
+        if (msg.message_type === 'text') {
+          try { text = JSON.parse(msg.content)?.text || ''; }
+          catch { text = msg.content; }
+        } else if (msg.message_type === 'image') {
+          let imgKey: string | undefined;
+          try { imgKey = JSON.parse(msg.content).image_key; } catch {}
+          if (imgKey) imagePath = await downloadImage(messageId, imgKey);
+        } else if (msg.message_type === 'post') {
+          try {
+            const parsed = JSON.parse(msg.content);
+            const title = parsed?.title || '';
+            const blocks: any[] = Array.isArray(parsed?.content) ? parsed.content : [];
+            const textParts = blocks.flatMap((b: any) =>
+              Array.isArray(b) ? b.filter((p: any) => p?.tag === 'text').map((p: any) => p.text) : []
+            ).filter(Boolean);
+            text = [title, ...textParts].filter(Boolean).join('\n');
+          } catch { text = ''; }
+        }
+        if (!text && !imagePath) return;
+        chatLastMsg.set(chatId, messageId);
+        console.error(`[WS] 馃摠 ${isGroup ? '缇���' : '绉���'}鑱���: ${text?.slice(0, 60) ?? '(鍥剧墖)'}`);
+        if (await handleSlash(text, chatId)) return;
+        await handleMessageWithSender(text, messageId, chatId, senderOpenId ?? 'unknown', imagePath);
+      } catch (e) {
+        console.error('[WS] 浜嬩欢澶勭悊閿欒������:', (e as Error)?.message ?? e);
+      }
+    },
+  });
+  const wsClient = new Lark.WSClient({
+    appId: cfg.appId,
+    appSecret: cfg.appSecret,
+    domain: cfg.tenant === 'lark' ? Lark.Domain.Lark : Lark.Domain.Feishu,
+    eventDispatcher,
+    loggerLevel: Lark.LoggerLevel.info,
+  });
+  wsClient.start({ eventDispatcher })
+    .then(() => console.error('鉁��� WebSocket 浜嬩欢璁㈤槄宸插惎鍔���'))
+    .catch((e: Error) => console.error('鉂��� WebSocket 鍚���鍔ㄥけ璐ワ紙灏嗕緷璧��� REST 杞���璇���锛���:', e.message));
+}
+
+// 鈹���鈹���鈹��� 杞���璇��� 鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���鈹���
+
+/** 鑾峰彇 bot 鍔犲叆鐨勬墍鏈夎亰澶��� */
 async function fetchChats(): Promise<string[]> {
   const chats: string[] = [];
   try {
     const t = await getToken();
     let pageToken = '';
-    for (let i = 0; i < 5; i++) { // 最多查 5 页
+    for (let i = 0; i < 5; i++) { // 鏈���澶氭煡 5 椤���
       const params = new URLSearchParams({ page_size: '50' });
       if (pageToken) params.set('page_token', pageToken);
       const r = await fetch(`https://open.feishu.cn/open-apis/im/v1/chats?${params}`,
@@ -361,40 +440,40 @@ async function fetchMessages(chatId: string): Promise<MsgItem[]> {
 }
 
 async function main() {
-  console.log('╔══════════════════════════════════════╗');
-  console.log('║   feishu-pi-bridge                  ║');
-  console.log('╚══════════════════════════════════════╝\n');
+  console.log('鈺斺晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晽');
+  console.log('鈺���   feishu-pi-bridge                  鈺���');
+  console.log('鈺氣晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨暆\n');
 
   cfg = await loadConfig();
-  console.log(`✅ App: ${cfg.appId} (${cfg.tenant})`);
+  console.log(`鉁��� App: ${cfg.appId} (${cfg.tenant})`);
 
   if (!(await adapter.isAvailable())) {
-    console.error('❌ pi agent 不可用'); process.exit(1);
+    console.error('鉂��� pi agent 涓嶅彲鐢���'); process.exit(1);
   }
-  console.log(`✅ ${adapter.displayName}`);
+  console.log(`鉁��� ${adapter.displayName}`);
   await sessions.load();
-  console.log(`✅ 会话已加载`);
+  console.log(`鉁��� 浼氳瘽宸插姞杞絗);
 
-  // 白名单状态
+  // 鐧藉悕鍗曠姸鎬���
   const wl = cfg.whitelist;
   if (wl && (wl.chatIds.length > 0 || wl.userIds.length > 0)) {
-    console.log(`🔒 白名单已启用:`);
-    if (wl.chatIds.length > 0) console.log(`   允许的聊天: ${wl.chatIds.join(', ')}`);
-    if (wl.userIds.length > 0) console.log(`   允许的用户: ${wl.userIds.join(', ')}`);
+    console.log(`馃敀 鐧藉悕鍗曞凡鍚���鐢���:`);
+    if (wl.chatIds.length > 0) console.log(`   鍏佽���哥殑鑱婂ぉ: ${wl.chatIds.join(', ')}`);
+    if (wl.userIds.length > 0) console.log(`   鍏佽���哥殑鐢ㄦ埛: ${wl.userIds.join(', ')}`);
   } else {
-    console.log(`🔓 白名单未启用 (所有聊天均可对话)`);
+    console.log(`馃敁 鐧藉悕鍗曟湭鍚���鐢��� (鎵���鏈夎亰澶╁潎鍙���瀵硅瘽)`);
   }
 
-  // 周期性轮询所有聊天（包含群聊 + session 中记录的私聊）
+  // 鍛ㄦ湡鎬ц疆璇㈡墍鏈夎亰澶╋紙鍖呭惈缇よ亰 + session 涓���璁板綍鐨勭���佽亰锛���
   const pollAll = async () => {
-    // 群聊：从 API 获取
+    // 缇よ亰锛氫粠 API 鑾峰彇
     const groupChats = await fetchChats();
-    // 私聊：从 session 记录中获取（im/v1/chats 不返回 p2p 聊天）
+    // 绉佽亰锛氫粠 session 璁板綍涓���鑾峰彇锛坕m/v1/chats 涓嶈繑鍥��� p2p 鑱婂ぉ锛���
     const savedChats = Object.keys(sessions.getAll());
     const chats = [...new Set([...groupChats, ...savedChats])];
     
     if (chats.length === 0) {
-      console.error('⚠️ Bot 没有加入任何聊天。请把 bot 拉到群聊或私聊它。');
+      console.error('鈿狅笍 Bot 娌℃湁鍔犲叆浠讳綍鑱婂ぉ銆傝���锋妸 bot 鎷夊埌缇よ亰鎴栫���佽亰瀹冦������');
       return;
     }
 
@@ -407,7 +486,7 @@ async function main() {
         for (const m of reversed) {
           if (m.sender.sender_type === 'app') continue;
           const text = parseText(m.body ?? {});
-          // 跳过系统消息（如「xxx 邀请 bot 进群」）
+          // 璺宠繃绯荤粺娑堟伅锛堝���傘���寈xx 閭���璇��� bot 杩涚兢銆嶏級
           if (!text || text.startsWith('{') && text.includes('"template"')) continue;
 
           if (!seenLast) {
@@ -423,16 +502,16 @@ async function main() {
           const isGroup = m.chat_type === 'group';
           const senderOpenId = m.sender?.id;
 
-          // 白名单检查（含 sender 信息）
+          // 鐧藉悕鍗曟������鏌ワ紙鍚��� sender 淇℃伅锛���
           if (!isAllowed(chatId, senderOpenId)) {
-            console.error(`  🚫 白名单拦截: chat=${chatId.slice(-8)} sender=${senderOpenId?.slice(-8) ?? '?'}`);
+            console.error(`  馃毇 鐧藉悕鍗曟嫤鎴���: chat=${chatId.slice(-8)} sender=${senderOpenId?.slice(-8) ?? '?'}`);
             continue;
           }
 
-          // 群聊：只回复 @bot 的消息
+          // 缇よ亰锛氬彧鍥炲������ @bot 鐨勬秷鎭���
           if (isGroup && !isMentionedInGroup(text)) continue;
 
-          // 检测图片消息
+          // 妫���娴嬪浘鐗囨秷鎭���
           const isImage = m.msg_type === 'image';
           let imagePath: string | null = null;
           if (isImage) {
@@ -440,7 +519,7 @@ async function main() {
             if (imgKey) imagePath = await downloadImage(m.message_id, imgKey);
           }
 
-          // 增加 sender 上下文
+          // 澧炲姞 sender 涓婁笅鏂���
           const senderId = m.sender?.id ?? 'unknown';
           if (await handleSlash(text, chatId)) continue;
           await handleMessageWithSender(text, m.message_id, chatId, senderId, imagePath);
@@ -449,13 +528,16 @@ async function main() {
     }
   };
 
-  // 首次延迟 3s 让 bot 有时间获取 chats
+  // 鍚���鍔��� WebSocket 浜嬩欢璁㈤槄锛堜富鍏ュ彛锛屽疄鏃舵帴鏀剁���佽亰/缇よ亰鏂版秷鎭���锛���
+  setupWebSocket();
+
+  // 棣栨���″欢杩��� 3s 璁��� bot 鏈夋椂闂磋幏鍙��� chats
   setTimeout(() => {
     pollAll();
-    setInterval(pollAll, 5000); // 每 5 秒轮询所有聊天
+    setInterval(pollAll, 5000); // 姣��� 5 绉掕疆璇㈡墍鏈夎亰澶╋紙鍏戝簳锛���
   }, 3000);
 
-  console.log('🔄 开始轮询所有聊天 (5s)...\n');
+  console.log('馃攧 寮���濮嬭疆璇㈡墍鏈夎亰澶��� (5s)...锛圵ebSocket 涓绘帹閫佸凡鍚���鍔���锛塡n');
 }
 
-main().catch(e => { console.error('❌ 失败:', e); process.exit(1); });
+main().catch(e => { console.error('鉂��� 澶辫触:', e); process.exit(1); });
